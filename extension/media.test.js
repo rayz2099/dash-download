@@ -106,6 +106,8 @@ function xhsState() {
 test('Xiaohongshu image notes keep the share token and only emit watermark-free originals', () => {
   const raw = `https://www.xiaohongshu.com/explore/${xhsId}?xsec_token=${xhsToken}&xsec_source=app_share`;
   assert.equal(media.xhsPage(raw).page, xhsPage);
+  assert.equal(media.xhsPage(`https://www.xiaohongshu.com/discovery/item/${xhsId}?xsec_token=${xhsToken}`).page, xhsPage);
+  assert.equal(media.xhsPage(`https://www.xiaohongshu.com/user/profile/abc/${xhsId}?xsec_token=${xhsToken}`).page, xhsPage);
   assert.equal(media.xhsPage(`https://www.xiaohongshu.com.evil.test/explore/${xhsId}`), null);
   assert.equal(media.xhsPage('https://www.xiaohongshu.com/user/profile/abc'), null);
   const note = media.xhsNote(xhsState(), raw);
@@ -126,7 +128,26 @@ test('Xiaohongshu image notes keep the share token and only emit watermark-free 
   assert.equal(media.xhsNote(xhsState(), 'https://www.bilibili.com/video/BV1PZ9UBjEsH/'), null);
   const videoNote = xhsState();
   videoNote.note.noteDetailMap[xhsId].note.type = 'video';
-  assert.equal(media.xhsNote(videoNote, raw), null);
+  videoNote.note.noteDetailMap[xhsId].note.imageList = [
+    { fileId: `spectrum/${xhsFile}`, urlDefault: `http://sns-webpic-qc.xhscdn.com/202612171745/ae891a43bc56e9fe312b05cea5457a0c/spectrum/${xhsFile}!nd_dft_wgth_webp_3` },
+  ];
+  videoNote.note.noteDetailMap[xhsId].note.video = {
+    media: {
+      stream: {
+        h264: [{ masterUrl: 'http://sns-video-v4.xhscdn.com/stream/79/110/258/01eb1fb4_258.mp4?sign=aaa', avgBitrate: 400000, width: 1280, height: 720 }],
+      },
+    },
+  };
+  const parsedVideo = media.xhsNote(videoNote, raw);
+  assert.equal(parsedVideo.images.length, 1);
+  assert.equal(parsedVideo.images[0].url, `https://ci.xiaohongshu.com/spectrum/${xhsFile}`);
+  assert.deepEqual(parsedVideo.videos, [
+    { url: 'https://sns-video-v4.xhscdn.com/stream/79/110/258/01eb1fb4_258.mp4?sign=aaa', title: '示例笔记' },
+  ]);
+  assert.equal(
+    media.key('https://sns-video-v4.xhscdn.com/stream/79/110/258/01eb1fb4_258.mp4?sign=aaa'),
+    media.key('http://sns-bak-v1.xhscdn.com/stream/79/110/258/01eb1fb4_258.mp4?sign=bbb')
+  );
   const images = note.images;
   assert.deepEqual(media.imagePick(images, false, []), [1, 2]);
   assert.deepEqual(media.imagePick(images, true, [2]), [2]);

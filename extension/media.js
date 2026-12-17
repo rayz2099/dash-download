@@ -29,6 +29,8 @@
     // X serves each resolution and playlist under the same media id.
     const x = u.hostname === 'video.twimg.com' && u.pathname.match(/\/(?:ext_tw_video|amplify_video|tweet_video)\/([^/]+)/);
     if (x) return `x:${x[1]}`;
+    // 小红书主备 CDN 与协议差异可能产生不同 URL，按流路径归一以防止视频条目重复。
+    if (u.hostname.endsWith('.xhscdn.com') && u.pathname.startsWith('/stream/')) return `xhs-video:${u.pathname}`;
     u.hash = '';
     // Signed URLs remain intact; never remove arbitrary query parameters.
     return u.href;
@@ -47,12 +49,12 @@
     const clean = String(title || 'image').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 100) || 'image';
     return `${clean}-${String(n).padStart(2, '0')}`;
   }
-  // 只认图文笔记页。xsec_token 是分享链打开笔记所必需的，其它查询参数是跟踪信息。
+  // 覆盖探索页、发现页和用户主页笔记路径；xsec_token 是分享链打开笔记所必需的，其它查询参数是跟踪信息。
   function xhsPage(raw) {
     let u;
     try { u = new URL(raw); } catch { return null; }
     if (u.protocol !== 'https:' || u.hostname !== 'www.xiaohongshu.com' || u.port || u.username || u.password) return null;
-    const match = u.pathname.match(/^\/explore\/([0-9a-f]{24})\/?$/i);
+    const match = u.pathname.match(/^\/(?:explore|discovery\/item|user\/profile\/[^/]+)\/([0-9a-f]{24})\/?$/i);
     if (!match) return null;
     const token = u.searchParams.get('xsec_token');
     const id = match[1];
@@ -114,6 +116,8 @@
     let u;
     try { u = new URL(raw); } catch { return null; }
     if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return null;
+    // 页面初始状态常返回 http 链接，统一升级为 https 与实际请求一致。
+    if (u.protocol === 'http:') u.protocol = 'https:';
     const host = u.hostname;
     if (!host.endsWith('.xhscdn.com') && !host.endsWith('.xiaohongshu.com')) return null;
     const path = u.pathname.toLowerCase();
@@ -121,12 +125,11 @@
     if (!/\.(?:mp4|webm|mov)$/.test(path) && !path.includes('/stream/')) return null;
     return u.href;
   }
-  // 实况短视频有多套编码。只留码率最高的一条 master，不拿备用域名充数。
-  function xhsLive(image) {
-    const stream = image && image.stream;
+  // 实况与视频笔记均有多套编码流。只留码率最高的一条 master，不拿备用域名充数。
+  function xhsBestStream(stream) {
     if (!stream || typeof stream !== 'object') return null;
     let best = null;
-    for (const name of ['h264', 'h265', 'av1']) {
+    for (const name of ['h264', 'h265', 'h266', 'av1']) {
       const group = stream[name] || stream[name.toUpperCase()];
       if (!Array.isArray(group)) continue;
       for (const item of group) {
@@ -144,6 +147,14 @@
       }
     }
     return best ? best.url : null;
+  }
+  function xhsLive(image) {
+    return xhsBestStream(image && image.stream);
+  }
+  // 提取视频笔记的主视频直链，避免依赖播放器 blob 地址或漏掉带完整标题的视频。
+  function xhsNoteVideo(note) {
+    const stream = note && note.video && note.video.media && note.video.media.stream;
+    return xhsBestStream(stream);
   }
   function xhsFind(payload, id) {
     if (!payload || typeof payload !== 'object') return null;
@@ -168,25 +179,31 @@
     if (title) return title.slice(0, 200);
     return String(note.desc || '').trim().split('\n')[0].slice(0, 200);
   }
-  // 整页视频笔记不进图片列表。实况的静图留在图片里，短视频另走视频任务。
+  // 视频笔记同时保留主视频流与无水印封面图，图文笔记保留图集与实况视频，避免媒体资源遗漏。
   function xhsNote(payload, pageUrl) {
     const loc = xhsPage(pageUrl);
     if (!loc) return null;
     const note = xhsFind(payload, loc.id);
-    if (!note || note.type === 'video' || note.note_type === 'video') return null;
-    const list = note.imageList || note.image_list;
-    if (!Array.isArray(list) || !list.length) return null;
+    if (!note) return null;
     const title = xhsTitle(note);
     const images = [];
     const videos = [];
-    for (const image of list.slice(0, 30)) {
-      const n = images.length + 1;
-      const token = image && typeof image === 'object' ? xhsImageToken(image) : null;
-      const url = token && xhsOrigin(token);
-      images.push(url ? { n, url } : { n, error: 'nowm' });
-      const live = image && typeof image === 'object' ? xhsLive(image) : null;
-      if (live) videos.push({ url: live, title: `${title || '图片'} 实况 ${n}` });
+    if (note.type === 'video' || note.note_type === 'video') {
+      const mainVideo = xhsNoteVideo(note);
+      if (mainVideo) videos.push({ url: mainVideo, title: title || '视频' });
     }
+    const list = note.imageList || note.image_list;
+    if (Array.isArray(list)) {
+      for (const image of list.slice(0, 30)) {
+        const n = images.length + 1;
+        const token = image && typeof image === 'object' ? xhsImageToken(image) : null;
+        const url = token && xhsOrigin(token);
+        images.push(url ? { n, url } : { n, error: 'nowm' });
+        const live = image && typeof image === 'object' ? xhsLive(image) : null;
+        if (live) videos.push({ url: live, title: `${title || '图片'} 实况 ${n}` });
+      }
+    }
+    if (!images.length && !videos.length) return null;
     return { site: 'xhs', id: loc.id, page: loc.page, title, images, videos };
   }
   // 只信任 X 的正式站点，避免把外站伪造的帖子交给原图下载链路。

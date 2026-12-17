@@ -1,6 +1,6 @@
 // 笔记数据只在页面自己的 __INITIAL_STATE__ 里。这里不重放要签名的接口。
 (() => {
-  const noteId = () => (location.pathname.match(/^\/explore\/([0-9a-f]{24})\/?$/i) || [])[1];
+  const noteId = () => (location.pathname.match(/^\/(?:explore|discovery\/item|user\/profile\/[^/]+)\/([0-9a-f]{24})\/?$/i) || [])[1];
   // 隔离世界的监听可能晚于第一次赋值。重复投递由那边按笔记内容去重。
   function publish(payload) {
     try { JSON.stringify(payload); } catch { return; }
@@ -14,6 +14,12 @@
     if (!note) return;
     let imageList;
     try { imageList = JSON.parse(JSON.stringify(note.imageList || note.image_list || null)); } catch { return; }
+    // 只拷贝 video.media.stream，避免媒体对象里的冗余或不可序列化字段阻断整条笔记透传。
+    let stream = null;
+    try {
+      const rawStream = note.video && note.video.media && note.video.media.stream;
+      if (rawStream) stream = JSON.parse(JSON.stringify(rawStream));
+    } catch { stream = null; }
     publish({
       note: {
         noteDetailMap: {
@@ -25,6 +31,7 @@
               displayTitle: note.displayTitle || note.display_title || '',
               desc: typeof note.desc === 'string' ? note.desc.slice(0, 300) : '',
               imageList,
+              video: stream ? { media: { stream } } : undefined,
             },
           },
         },

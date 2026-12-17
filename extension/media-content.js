@@ -7,6 +7,7 @@
     return result;
   };
   const seen = new Map();
+  let lastXhsPage = null;
   function report() {
     const items = [];
     const page = DDMedia.page(location.href);
@@ -35,6 +36,7 @@
   if (window !== window.top) return;
   if (location.hostname === 'www.xiaohongshu.com') {
     window.addEventListener('message', event => {
+      if (!enabled) return;
       if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || data.source !== 'dd-xhs' || !data.payload) return;
@@ -43,7 +45,11 @@
       const sig = JSON.stringify(parsed);
       if (seen.get(parsed.page) === sig) return;
       seen.set(parsed.page, sig);
-      send({ type: 'dd-media-found', xhs: data.payload }).catch(() => {});
+      lastXhsPage = parsed.page;
+      // 发送失败时清掉缓存，使后续轮询可以重试上报。
+      send({ type: 'dd-media-found', xhs: data.payload }).catch(() => {
+        if (seen.get(parsed.page) === sig) seen.delete(parsed.page);
+      });
     });
   }
 
@@ -226,10 +232,24 @@
   }
   addEventListener('resize', clampPosition);
   chrome.runtime.onMessage.addListener(request => {
-    if (request.type === 'dd-media-update') { state = request.state; render(); }
+    if (request.type === 'dd-media-update') {
+      // SPA 离开原笔记页时清理缓存，避免再次切回同一笔记时被去重拦截。
+      if (lastXhsPage && DDMedia.xhsPage(location.href)?.page !== lastXhsPage) {
+        seen.delete(lastXhsPage);
+        lastXhsPage = null;
+      }
+      state = request.state;
+      render();
+    }
     if (request.type === 'dd-media-open') { opened = true; state.hidden = false; render(); }
   });
   chrome.storage.local.get({ enabled: true }, c => { enabled = c.enabled; visibility(); });
-  chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && c.enabled) { enabled = c.enabled.newValue; visibility(); } });
+  chrome.storage.onChanged.addListener((c, area) => {
+    if (area === 'local' && c.enabled) {
+      enabled = c.enabled.newValue;
+      seen.clear();
+      visibility();
+    }
+  });
   send({ type: 'dd-media-list' }).then(s => { state = s; render(); }).catch(() => {});
 })();

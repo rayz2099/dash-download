@@ -16,8 +16,8 @@ function worker(native) {
     chrome: {
       storage: { session: { get: async () => ({}), set: async () => {} } },
       tabs: { sendMessage: async () => {}, get: async () => ({ url: 'https://page.test/post/1', title: 'Page title' }), onRemoved: noListener },
-      webRequest: { onHeadersReceived: noListener },
-      webNavigation: { onCommitted: noListener, onHistoryStateUpdated: { addListener(fn) { events.history = fn; } } },
+      webRequest: { onHeadersReceived: { addListener(fn) { events.headersReceived = fn; } } },
+      webNavigation: { getFrame: async ({ tabId }) => ({ url: `https://page.test/${tabId}` }), onCommitted: noListener, onHistoryStateUpdated: { addListener(fn) { events.history = fn; } } },
       runtime: { onMessage: noListener },
     },
   });
@@ -182,4 +182,70 @@ test('Xiaohongshu note downloads only the selected originals and keeps the live 
   await w.events.history({ tabId: 7, frameId: 0, url: 'https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa' });
   state = await w.handleMedia({ type: 'dd-media-list' }, { tab: { id: 7 } });
   assert.equal(state.resources.length, 0);
+});
+
+test('Xiaohongshu video note captures video and cover without duplicating webRequest streams or empty image groups', async () => {
+  const w = worker(async () => ({ id: 1 }));
+  const id = '6b1fb71f000000000a03d346';
+  const token = 'CBCRZZtrM_DSjfaQxWw9LvjZ0N2zCqQCRjH3ICCm6DqXg=';
+  const page = `https://www.xiaohongshu.com/explore/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=app_share`;
+  const cover = 'spectrum/1040g0k0328on6uugia005o90ic0gblpgu5qcb3g';
+  const streamUrl = 'http://sns-video-v4.xhscdn.com/stream/79/110/258/01eb1fb4d333bf084f037001a273e3a64a_258.mp4?sign=aaa';
+  const payload = {
+    note: {
+      noteDetailMap: {
+        [id]: {
+          note: {
+            noteId: id,
+            type: 'video',
+            title: 'Live2D自动布点工具',
+            imageList: [{ fileId: cover, urlDefault: `http://sns-webpic-qc.xhscdn.com/202612171745/ae891a43bc56e9fe312b05cea5457a0c/${cover}!nd_dft_wgth_webp_3` }],
+            video: { media: { stream: { h264: [{ masterUrl: streamUrl, avgBitrate: 409298, width: 1280, height: 720 }] } } },
+          },
+        },
+      },
+    },
+  };
+  await w.handleMedia({ type: 'dd-media-found', xhs: payload }, { tab: { id: 7 }, url: page });
+  // webRequest 命中 304 缓存且使用备用域名和 https 协议，应合并到同一视频条目。
+  await w.events.headersReceived({
+    tabId: 7,
+    frameId: 0,
+    statusCode: 304,
+    url: 'https://sns-bak-v1.xhscdn.com/stream/79/110/258/01eb1fb4d333bf084f037001a273e3a64a_258.mp4?sign=bbb',
+    responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }],
+  });
+  let state = await w.handleMedia({ type: 'dd-media-list' }, { tab: { id: 7 } });
+  assert.equal(state.resources.length, 2);
+  const video = state.resources.find(r => r.sources.some(s => s.kind === 'file'));
+  const coverItem = state.resources.find(r => r.sources.some(s => s.kind === 'images'));
+  assert.equal(video.title, 'Live2D自动布点工具');
+  assert.equal(video.sources[0].url, 'https://sns-video-v4.xhscdn.com/stream/79/110/258/01eb1fb4d333bf084f037001a273e3a64a_258.mp4?sign=aaa');
+  assert.equal(coverItem.images[0].url, `https://ci.xiaohongshu.com/${cover}`);
+
+  // 离开当前笔记后，视频和封面条目均应移除。
+  await w.events.history({ tabId: 7, frameId: 0, url: 'https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa' });
+  state = await w.handleMedia({ type: 'dd-media-list' }, { tab: { id: 7 } });
+  assert.equal(state.resources.length, 0);
+
+  // 无封面图的纯视频笔记不生成 0 张图片条目。
+  const noCoverPayload = {
+    note: {
+      noteDetailMap: {
+        [id]: {
+          note: {
+            noteId: id,
+            type: 'video',
+            title: '纯视频笔记',
+            imageList: [],
+            video: { media: { stream: { h264: [{ masterUrl: streamUrl, avgBitrate: 409298 }] } } },
+          },
+        },
+      },
+    },
+  };
+  await w.handleMedia({ type: 'dd-media-found', xhs: noCoverPayload }, { tab: { id: 7 }, url: page });
+  state = await w.handleMedia({ type: 'dd-media-list' }, { tab: { id: 7 } });
+  assert.equal(state.resources.length, 1);
+  assert.equal(state.resources[0].sources[0].kind, 'file');
 });

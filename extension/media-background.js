@@ -148,7 +148,8 @@ async function readManifest(tabId, resource, url, kind) {
 }
 chrome.webRequest.onHeadersReceived.addListener(async details => {
   const mime = details.responseHeaders?.find(h => h.name.toLowerCase() === 'content-type')?.value || '';
-  if (details.statusCode < 200 || details.statusCode >= 300) return;
+  // 允许 304 缓存命中响应继续上报媒体，避免刷新或切回时漏采。
+  if ((details.statusCode < 200 || details.statusCode >= 300) && details.statusCode !== 304) return;
   if (details.tabId < 0 || !DDMedia.classify(details.url, mime)) return;
   let referrer = details.initiator;
   try { referrer = (await chrome.webNavigation.getFrame({ tabId: details.tabId, frameId: details.frameId }))?.url || referrer; } catch { /* frame detached */ }
@@ -196,7 +197,8 @@ async function handleMedia(request, sender) {
     if (post) recordNote(tabId, post);
     const parsed = request.xhs ? DDMedia.xhsNote(request.xhs, sender.url || '') : null;
     if (parsed) {
-      recordNote(tabId, parsed);
+      // 纯视频无封面时不创建 0 张图片的占位条目。
+      if (parsed.images.length) recordNote(tabId, parsed);
       for (const video of parsed.videos) {
         await recordMedia(tabId, video.url, 'video/mp4', { title: video.title, referrer: parsed.page, group: parsed.page });
       }
